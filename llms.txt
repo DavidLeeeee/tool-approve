@@ -1,0 +1,16 @@
+# tool-approve
+
+> Zero-dependency Python package for human approval of AI agent tool calls: approval requests with expiry, terminal/webhook/function channels, approver role and self-approval checks, a re-authentication hook, and HMAC-signed approval tokens bound to the exact arguments. Works alone or as a tooljigi gate and approver. Python 3.11+.
+
+Install: `pip install tool-approve`.
+
+- `ApprovalGate(channel=ConsoleChannel(), require=[patterns], timeout=300, approver_roles=[...], allow_self_approval=False, token_key=..., reauth=fn(request, answer)->bool, reauth_tools=[patterns], on_record=fn(dict), max_pending=100)`.
+- Standalone: `request(tool, args, principal_id=, principal_roles=) -> Approval` (raises `ApprovalDenied(reason)`), `arequest(...)`, `@gate.required` with `with gate.caller(id, roles):`.
+- Later answers: `gate.resolve(request_id, {"approved": bool, "approver": str, "roles": [...]})`; `gate.pending()`.
+- Channels: `ConsoleChannel()`, `WebhookChannel(url, secret=, retries=3, timeout=10)` (https only; signed body header X-Tool-Approve-Signature), `FunctionChannel(fn)`.
+- Tokens: `verify_token(token, key, tool=, args=, at=)`; CLI `tool-approve verify-token TOKEN --key-env NAME`.
+- tooljigi: `gates=[ApprovalGate]` with `[approve]` (require, channel = "cli"|"webhook", webhook_url, webhook_secret_env, approver_roles, token_key_env, timeout, retries, allow_self_approval, max_pending, reauth_tools). It also answers every `ask` from other gates.
+
+## Docs
+
+- [README](https://github.com/DavidLeeeee/tool-approve/blob/main/README.md)

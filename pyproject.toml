@@ -1,0 +1,92 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tool-approve"
+dynamic = ["version"]
+description = "Zero-dependency human approval for AI agent tool calls: approval requests with expiry, approver roles and HMAC-signed approval tokens."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "David Lee" }]
+keywords = ["ai-agent", "llm", "tool-calling", "mcp", "human-in-the-loop", "approval", "hitl", "security", "guardrails", "tooljigi"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Security",
+    "Typing :: Typed",
+]
+# No runtime dependencies: the standard library only.
+dependencies = []
+
+[project.scripts]
+tool-approve = "tool_approve.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/DavidLeeeee/tool-approve"
+Repository = "https://github.com/DavidLeeeee/tool-approve"
+Issues = "https://github.com/DavidLeeeee/tool-approve/issues"
+Changelog = "https://github.com/DavidLeeeee/tool-approve/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "coverage>=7.6",
+    "ruff>=0.8",
+    "mypy>=1.13",
+]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.hatch.version]
+path = "src/tool_approve/_version.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["src/tool_approve", "tests", "examples", "README.md", "LICENSE", "CHANGELOG.md", "SECURITY.md"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tool_approve"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config"
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["tool_approve"]
+branch = true
+omit = ["src/tool_approve/__main__.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:", "@overload"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PT", "C4", "PIE", "RET", "TID"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "PT011", "PT018", "TID252"]
+"examples/**" = ["S", "T201"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+packages = ["tool_approve"]
+mypy_path = "src"
