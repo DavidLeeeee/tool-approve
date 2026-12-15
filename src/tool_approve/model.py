@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -129,10 +130,41 @@ def redact(value: object, depth: int = 0) -> Any:
     return f"<{type(value).__name__}>"
 
 
+def _typed(value: object, depth: int = 0) -> Any:
+    """A JSON form that keeps every type apart: ``b"x"`` is not ``"b'x'"``, ``(1,)`` is not ``[1]``,
+    ``1`` is not ``1.0`` or ``True``."""
+    if depth > 50:
+        raise ValueError("arguments are nested too deeply to approve")
+    if value is None or isinstance(value, bool):
+        return ["z", value]
+    if isinstance(value, int):
+        return ["i", str(value)]
+    if isinstance(value, float):
+        return ["f", repr(value)]
+    if isinstance(value, str):
+        return ["s", value]
+    if isinstance(value, bytes | bytearray):
+        return ["b", base64.b64encode(bytes(value)).decode()]
+    if isinstance(value, Mapping):
+        items = [[_typed(k, depth + 1), _typed(v, depth + 1)] for k, v in value.items()]
+        return ["d", sorted(items, key=lambda item: json.dumps(item[0]))]
+    if isinstance(value, tuple):
+        return ["u", [_typed(v, depth + 1) for v in value]]
+    if isinstance(value, list):
+        return ["l", [_typed(v, depth + 1) for v in value]]
+    if isinstance(value, set | frozenset):
+        return ["e", sorted((_typed(v, depth + 1) for v in value), key=json.dumps)]
+    return ["o", f"{type(value).__module__}.{type(value).__qualname__}", repr(value)]
+
+
 def args_digest(args: Mapping[str, Any] | None) -> str:
-    """SHA-256 of the canonical JSON of the arguments."""
-    text = json.dumps(dict(args or {}), sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=repr)
-    return hashlib.sha256(text.encode()).hexdigest()
+    """SHA-256 of the arguments in a typed canonical JSON form (``v2:`` prefix in the hash input).
+
+    Values of different types never share a digest. An object that is not a plain value is
+    represented by its type and ``repr``: approve only arguments whose ``repr`` is stable.
+    """
+    text = json.dumps(_typed(dict(args or {})), separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(b"tool-approve/args/v2:" + text.encode()).hexdigest()
 
 
 def coerce_key(key: bytes | str) -> bytes:
@@ -151,7 +183,10 @@ def _b64(data: bytes) -> str:
 def _unb64(text: str) -> bytes:
     if not re.fullmatch(r"[A-Za-z0-9_-]*", text):
         raise TokenError("token is not base64url")
-    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    try:
+        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    except binascii.Error as exc:
+        raise TokenError("token is not base64url") from exc
 
 
 def _mac(key: bytes, body: str) -> bytes:

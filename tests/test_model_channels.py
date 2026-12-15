@@ -158,7 +158,7 @@ def test_console_channel(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(channels.getpass, "getuser", lambda: "osuser")
     no = ConsoleChannel(prompt=lambda text: "")
     monkeypatch.setattr(channels.sys, "stderr", io.StringIO())
-    assert no.send(make_request(principal_id=None)) == Answer(False, "osuser", ())
+    assert no.send(make_request(principal_id=None)) == Answer(False, "console:osuser", ())
 
 
 def test_function_channel() -> None:

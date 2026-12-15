@@ -372,18 +372,33 @@ class ApprovalGate:
         """The same steps as :meth:`_request`; waiting polls the store instead of holding a thread."""
         request = self._new_request(tool, args, caller, reason)
         try:
-            await asyncio.to_thread(self._deliver, request)
+            delivery = asyncio.ensure_future(asyncio.to_thread(self._deliver, request))
+            try:
+                await asyncio.shield(delivery)
+            except asyncio.CancelledError:
+                # The caller gave up while the request was being sent: once the sending thread is
+                # done, withdraw the request, so a later "yes" finds nothing to approve.
+                delivery.add_done_callback(lambda _: self._withdraw(request))
+                raise
             try:
                 while self._store.get(request.id) is None and self._clock() < request.expires:
                     await asyncio.sleep(min(POLL_SECONDS, max(0.0, request.expires - self._clock())))
             finally:
-                answer = await asyncio.to_thread(self._store.remove, request.id)
+                # Also on cancellation: removed in this thread, at once (an await could be cancelled).
+                answer = self._withdraw(request)
             approval = await asyncio.to_thread(self._validate, request, self._answered(request, answer))
         except ApprovalDenied as exc:
             await asyncio.to_thread(self._record, request, None, exc.reason, None)
             raise
         await asyncio.to_thread(self._record, request, approval.answer, "approved", approval.token)
         return approval
+
+    def _withdraw(self, request: ApprovalRequest) -> Answer | None:
+        try:
+            return self._store.remove(request.id)
+        except Exception:
+            logger.exception("tool_approve: could not remove request %s from the pending store", request.id)
+            return None
 
     def _deliver(self, request: ApprovalRequest) -> None:
         """Register the request and send it to the channel (which may answer at once)."""
@@ -432,15 +447,18 @@ class ApprovalGate:
                 ok = False
             if not ok:
                 raise ApprovalDenied("reauth_failed")
+        now = self._clock()
+        if now > request.expires:  # re-authentication can take a while: the approval must still be in time
+            raise ApprovalDenied("approval_expired")
         claims = {
-            "v": 1,
+            "v": 2,
             "rid": request.id,
             "tool": request.tool,
             "args_digest": request.args_digest,
             "sub": request.principal_id,
             "approver": answer.approver,
             "approver_roles": list(answer.roles),
-            "iat": self._clock(),
+            "iat": now,
             "exp": request.expires,
         }
         return Approval(request, answer, sign_token(claims, self._key))
