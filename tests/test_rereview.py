@@ -227,7 +227,11 @@ def test_retryable() -> None:
 
     assert _retryable(urllib.error.URLError("refused"))
     for code, retry in ((500, True), (502, True), (429, True), (404, False), (401, False)):
-        assert _retryable(urllib.error.HTTPError("u", code, "x", {}, None)) is retry  # type: ignore[arg-type]
+        error = urllib.error.HTTPError("u", code, "x", {}, None)  # type: ignore[arg-type]
+        try:
+            assert _retryable(error) is retry
+        finally:
+            error.close()  # Python 3.14 warns about an HTTPError left to the GC
 
 
 # ------------------------------------------------------------- AP4: tokens and digests

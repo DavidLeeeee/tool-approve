@@ -24,6 +24,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- The webhook closes an HTTP error response (a refused redirect, 4xx, 5xx) instead of leaving it to the
+  garbage collector, which Python 3.14 reports as a `ResourceWarning`.
 - A truncated token signature raised `binascii.Error` instead of `TokenError`.
 - The terminal channel's approver was the OS user name, so a local user approving their own agent
   was refused as self-approval. It is now `console:<os user>`.

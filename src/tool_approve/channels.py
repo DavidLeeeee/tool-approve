@@ -139,8 +139,12 @@ class WebhookChannel:
             mac = hmac.new(self._secret, body, hashlib.sha256).hexdigest()
             headers["X-Tool-Approve-Signature"] = f"sha256={mac}"
         req = urllib.request.Request(self.url, data=body, headers=headers, method="POST")  # noqa: S310 - scheme checked
-        with _OPENER.open(req, timeout=self._timeout) as response:
-            data: bytes = response.read(MAX_RESPONSE + 1)
+        try:
+            with _OPENER.open(req, timeout=self._timeout) as response:
+                data: bytes = response.read(MAX_RESPONSE + 1)
+        except urllib.error.HTTPError as exc:
+            exc.close()  # an HTTPError holds the response body open; Python 3.14 warns if it is left to the GC
+            raise
         return data
 
     def send(self, request: ApprovalRequest) -> Answer | None:
