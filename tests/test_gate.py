@@ -285,3 +285,21 @@ def test_constructor_validation(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING, "tool_approve"):
         ApprovalGate(answering(None))
     assert "temporary key" in caplog.text
+
+
+def test_callers_of_two_gates_are_independent() -> None:
+    a = gate(Answer(True, "alice"))
+    b = gate(Answer(True, "alice"))
+
+    @a.required
+    def fa() -> str:
+        return "a"
+
+    @b.required
+    def fb() -> str:
+        return "b"
+
+    with a.caller("bob"), b.caller("alice"):
+        assert fa() == "a"  # bob's call, approved by alice
+        with pytest.raises(ApprovalDenied):
+            fb()  # alice cannot approve her own call

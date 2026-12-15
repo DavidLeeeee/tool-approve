@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
+import itertools
 import logging
 import os
 import re
@@ -13,9 +14,10 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
-from typing import Any, TypeVar, cast
+from types import MappingProxyType
+from typing import Any, Generic, TypeVar, cast
 
 from tool_approve.channels import Channel, ConsoleChannel, WebhookChannel
 from tool_approve.model import (
@@ -28,6 +30,32 @@ from tool_approve.model import (
     redact,
     sign_token,
 )
+
+# One module-level ContextVar for every instance (the Python docs advise against creating
+# them per instance: a context keeps each one alive). Each instance owns one key in it.
+_SLOTS: ContextVar[Mapping[int, Any]] = ContextVar("tool_approve_slots", default=MappingProxyType({}))
+_SLOT_KEYS = itertools.count()
+_V = TypeVar("_V")
+
+
+class _Slot(Generic[_V]):
+    """A per-instance value in the current context, with the ``ContextVar`` interface."""
+
+    __slots__ = ("_default", "_key")
+
+    def __init__(self, default: _V) -> None:
+        self._key = next(_SLOT_KEYS)
+        self._default = default
+
+    def get(self) -> _V:
+        return cast(_V, _SLOTS.get().get(self._key, self._default))
+
+    def set(self, value: _V) -> Token[Mapping[int, Any]]:
+        return _SLOTS.set(MappingProxyType({**_SLOTS.get(), self._key: value}))
+
+    def reset(self, token: Token[Mapping[int, Any]]) -> None:
+        _SLOTS.reset(token)
+
 
 logger = logging.getLogger("tool_approve")
 F = TypeVar("F", bound=Callable[..., Any])
@@ -149,7 +177,7 @@ class ApprovalGate:
             self._key = coerce_key(token_key)
         self._pending: dict[str, _Pending] = {}
         self._lock = threading.Lock()
-        self._caller: ContextVar[_Caller | None] = ContextVar(f"tool_approve_{id(self):x}", default=None)
+        self._caller: _Slot[_Caller | None] = _Slot(None)
 
     @classmethod
     def from_config(cls, section: Mapping[str, Any], **kwargs: Any) -> ApprovalGate:

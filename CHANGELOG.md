@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
+### Changed
+
+- `ApprovalGate.caller()` uses one module-level ContextVar instead of one per gate.
+- With tooljigi 0.3+, the request a human approves carries the final arguments (after any `modify`),
+  and the signed token covers exactly those: what is approved is what runs. No change needed here.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added
@@ -21,5 +29,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   function (`FunctionChannel`).
 - `on_record` hook for audit logs; an approval that cannot be recorded is refused.
 
-[Unreleased]: https://github.com/DavidLeeeee/tool-approve/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/DavidLeeeee/tool-approve/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/DavidLeeeee/tool-approve/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/DavidLeeeee/tool-approve/releases/tag/v0.1.0
