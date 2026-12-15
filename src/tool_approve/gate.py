@@ -10,12 +10,11 @@ import logging
 import os
 import re
 import secrets
-import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Generic, TypeVar, cast
 
@@ -30,6 +29,7 @@ from tool_approve.model import (
     redact,
     sign_token,
 )
+from tool_approve.store import MemoryPendingStore, PendingStore, SQLitePendingStore
 
 # One module-level ContextVar for every instance (the Python docs advise against creating
 # them per instance: a context keeps each one alive). Each instance owns one key in it.
@@ -76,8 +76,10 @@ _SECTION_KEYS = frozenset(
         "token_key_env",
         "max_pending",
         "reauth_tools",
+        "pending_store",
     }
 )
+POLL_SECONDS = 0.1
 
 
 def _compile(patterns: Iterable[str], what: str) -> tuple[re.Pattern[str], ...]:
@@ -103,13 +105,6 @@ def _env(name: str) -> str:
     return value
 
 
-@dataclass
-class _Pending:
-    request: ApprovalRequest
-    done: threading.Event = field(default_factory=threading.Event)
-    answer: Answer | None = None
-
-
 @dataclass(frozen=True, slots=True)
 class _Caller:
     id: str | None
@@ -130,6 +125,12 @@ class ApprovalGate:
 
     Every outcome goes to ``on_record``; a granted approval carries an HMAC-signed token.
     If ``on_record`` fails, the approval is refused (no evidence, no run).
+
+    Waiting requests live in ``store``: this process by default. With several processes (web
+    server workers), pass :class:`~tool_approve.SQLitePendingStore` (``pending_store = "path"``
+    in ``[approve]``) so that an answer delivered to any process reaches the one waiting, and
+    set ``token_key`` so every process signs with the same key. Inside an event loop, waiting
+    for a human holds no thread.
     """
 
     name = "approve"
@@ -148,6 +149,7 @@ class ApprovalGate:
         reauth_tools: Iterable[str] = (),
         on_record: Recorder | None = None,
         max_pending: int = 100,
+        store: PendingStore | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         if channel is not None and not callable(getattr(channel, "send", None)):
@@ -158,6 +160,8 @@ class ApprovalGate:
             raise TypeError("reauth must be callable")
         if on_record is not None and not callable(on_record):
             raise TypeError("on_record must be callable")
+        if store is not None and not isinstance(store, PendingStore):
+            raise TypeError("store must implement add, answer, get, remove and requests")
         self._channel: Channel = channel if channel is not None else ConsoleChannel()
         self._require = _compile(require, "require")
         self._timeout = float(timeout)
@@ -175,8 +179,7 @@ class ApprovalGate:
             self._key = secrets.token_bytes(32)
         else:
             self._key = coerce_key(token_key)
-        self._pending: dict[str, _Pending] = {}
-        self._lock = threading.Lock()
+        self._store: PendingStore = store if store is not None else MemoryPendingStore()
         self._caller: _Slot[_Caller | None] = _Slot(None)
 
     @classmethod
@@ -189,6 +192,8 @@ class ApprovalGate:
         for key in ("require", "timeout", "approver_roles", "allow_self_approval", "max_pending", "reauth_tools"):
             if key in section:
                 options[key] = section[key]
+        if "pending_store" in section:
+            options["store"] = SQLitePendingStore(section["pending_store"])
         if "token_key_env" in section:
             options["token_key"] = _env(section["token_key_env"])
         kind = section.get("channel", "cli")
@@ -233,11 +238,19 @@ class ApprovalGate:
             asyncio.get_running_loop()
         except RuntimeError:
             return self._approve_bool(tool, args, caller, reason)
-        return asyncio.to_thread(self._approve_bool, tool, args, caller, reason)
+        return self._approve_async(tool, args, caller, reason)
 
     def _approve_bool(self, tool: str, args: Mapping[str, Any], caller: _Caller, reason: str) -> bool:
         try:
             self._request(tool, args, caller, reason)
+        except ApprovalDenied as exc:
+            logger.info("tool_approve: %r not approved: %s", tool, exc.reason)
+            return False
+        return True
+
+    async def _approve_async(self, tool: str, args: Mapping[str, Any], caller: _Caller, reason: str) -> bool:
+        try:
+            await self._arequest(tool, args, caller, reason)
         except ApprovalDenied as exc:
             logger.info("tool_approve: %r not approved: %s", tool, exc.reason)
             return False
@@ -266,28 +279,19 @@ class ApprovalGate:
         principal_roles: Iterable[str] = (),
         reason: str = "approval_required",
     ) -> Approval:
-        """Like :meth:`request`, without blocking the event loop."""
-        caller = _Caller(principal_id, _strings(principal_roles))
-        return await asyncio.to_thread(self._request, tool, args or {}, caller, reason)
+        """Like :meth:`request`, without blocking the event loop (and without holding a thread while waiting)."""
+        return await self._arequest(tool, args or {}, _Caller(principal_id, _strings(principal_roles)), reason)
 
     def resolve(self, request_id: str, answer: Answer | Mapping[str, Any]) -> bool:
         """Deliver an answer that came later (a webhook callback, an approval UI).
 
         Returns False if the request is unknown, expired or already answered.
         """
-        parsed = Answer.of(answer)
-        with self._lock:
-            pending = self._pending.get(request_id)
-            if pending is None or pending.answer is not None:
-                return False
-            pending.answer = parsed
-        pending.done.set()
-        return True
+        return self._store.answer(request_id, Answer.of(answer))
 
     def pending(self) -> list[ApprovalRequest]:
         """Requests waiting for an answer, oldest first (for an approval UI)."""
-        with self._lock:
-            return sorted((p.request for p in self._pending.values()), key=lambda r: r.created)
+        return self._store.requests()
 
     @contextmanager
     def caller(self, principal_id: str | None, roles: Iterable[str] = ()) -> Iterator[None]:
@@ -320,7 +324,7 @@ class ApprovalGate:
             @functools.wraps(func)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 caller = self._caller.get() or _Caller(None, ())
-                await asyncio.to_thread(self._request, tool, arguments(args, kwargs), caller, "approval_required")
+                await self._arequest(tool, arguments(args, kwargs), caller, "approval_required")
                 return await func(*args, **kwargs)
 
             return cast(F, async_wrapper)
@@ -352,37 +356,61 @@ class ApprovalGate:
     def _request(self, tool: str, args: Mapping[str, Any], caller: _Caller, reason: str) -> Approval:
         request = self._new_request(tool, args, caller, reason)
         try:
-            answer = self._ask(request)
-            approval = self._validate(request, answer)
+            self._deliver(request)
+            try:
+                self._wait(request)
+            finally:
+                answer = self._store.remove(request.id)
+            approval = self._validate(request, self._answered(request, answer))
         except ApprovalDenied as exc:
             self._record(request, None, exc.reason, None)
             raise
-        self._record(request, answer, "approved", approval.token)
+        self._record(request, approval.answer, "approved", approval.token)
         return approval
 
-    def _ask(self, request: ApprovalRequest) -> Answer:
-        pending = _Pending(request)
-        with self._lock:
-            if len(self._pending) >= self._max_pending:
-                raise ApprovalDenied("approval_busy")
-            self._pending[request.id] = pending
+    async def _arequest(self, tool: str, args: Mapping[str, Any], caller: _Caller, reason: str) -> Approval:
+        """The same steps as :meth:`_request`; waiting polls the store instead of holding a thread."""
+        request = self._new_request(tool, args, caller, reason)
         try:
+            await asyncio.to_thread(self._deliver, request)
             try:
-                immediate = self._channel.send(request)
-            except Exception:
-                logger.exception("tool_approve: could not deliver the approval request")
-                raise ApprovalDenied("approval_unreachable") from None
-            if immediate is not None:
+                while self._store.get(request.id) is None and self._clock() < request.expires:
+                    await asyncio.sleep(min(POLL_SECONDS, max(0.0, request.expires - self._clock())))
+            finally:
+                answer = await asyncio.to_thread(self._store.remove, request.id)
+            approval = await asyncio.to_thread(self._validate, request, self._answered(request, answer))
+        except ApprovalDenied as exc:
+            await asyncio.to_thread(self._record, request, None, exc.reason, None)
+            raise
+        await asyncio.to_thread(self._record, request, approval.answer, "approved", approval.token)
+        return approval
+
+    def _deliver(self, request: ApprovalRequest) -> None:
+        """Register the request and send it to the channel (which may answer at once)."""
+        if not self._store.add(request, self._max_pending):
+            raise ApprovalDenied("approval_busy")
+        try:
+            immediate = self._channel.send(request)
+        except Exception:
+            self._store.remove(request.id)
+            logger.exception("tool_approve: could not deliver the approval request")
+            raise ApprovalDenied("approval_unreachable") from None
+        if immediate is not None:
+            try:
                 self.resolve(request.id, immediate)
-            remaining = request.expires - self._clock()
-            if remaining > 0:
-                pending.done.wait(remaining)
-        except TypeError as exc:
-            raise ApprovalDenied(f"approval_invalid: {exc}") from None
-        finally:
-            with self._lock:
-                self._pending.pop(request.id, None)
-                answer = pending.answer
+            except TypeError as exc:
+                self._store.remove(request.id)
+                raise ApprovalDenied(f"approval_invalid: {exc}") from None
+
+    def _wait(self, request: ApprovalRequest) -> None:
+        wait = getattr(self._store, "wait", None)
+        if callable(wait):  # an in-process store wakes up as soon as the answer arrives
+            wait(request.id, request.expires - self._clock())
+            return
+        while self._store.get(request.id) is None and self._clock() < request.expires:
+            time.sleep(min(POLL_SECONDS, request.expires - self._clock()))
+
+    def _answered(self, request: ApprovalRequest, answer: Answer | None) -> Answer:
         if answer is None or self._clock() > request.expires:
             raise ApprovalDenied("approval_expired")
         return answer

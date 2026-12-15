@@ -6,6 +6,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.0.0rc1] - 2026-12-15
+
+Release candidate for 1.0.0 (install with `pip install --pre`).
+
+### Added
+
+- `PendingStore` protocol, `MemoryPendingStore` (default) and `SQLitePendingStore` (standard library;
+  `pending_store = "approvals.sqlite"` in `[approve]`): an answer delivered to any process on the
+  machine reaches the process that waits for it.
+- `ApprovalRequest.from_json()`.
+
+### Fixed
+
+- With several worker processes, an answer delivered to another worker (a webhook callback) was lost
+  and the call expired.
+- In an event loop every waiting approval held a thread for up to `timeout`; 100 pending approvals
+  exhausted the default thread pool. Waiting now polls without a thread (tested with 200 approvals
+  waiting on 4 threads).
+- `pending()` lists only unanswered, unexpired requests; a failed delivery leaves nothing behind.
+
+### Stability
+
+From 1.0.0 this package follows Semantic Versioning; see "Stability" in the README.
+
 ## [0.1.1] - 2026-12-15
 
 ### Changed
@@ -29,6 +53,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   function (`FunctionChannel`).
 - `on_record` hook for audit logs; an approval that cannot be recorded is refused.
 
-[Unreleased]: https://github.com/DavidLeeeee/tool-approve/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/DavidLeeeee/tool-approve/compare/v1.0.0rc1...HEAD
+[1.0.0rc1]: https://github.com/DavidLeeeee/tool-approve/compare/v0.1.1...v1.0.0rc1
 [0.1.1]: https://github.com/DavidLeeeee/tool-approve/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/DavidLeeeee/tool-approve/releases/tag/v0.1.0

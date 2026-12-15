@@ -77,7 +77,7 @@ tool-approve verify-token "<token>" --key-env TOOL_APPROVE_KEY --tool delete_use
 
 Re-authentication is a hook: plug in a passkey (WebAuthn) or certificate check for high-risk tools.
 
-## With tooljigi
+## With tooljigi (0.2 or later)
 
 ```toml
 # tooljigi.toml
@@ -104,9 +104,15 @@ The gate asks for the tools in `require`, and tooljigi uses it to answer **every
 
 - Your channel decides who the approver is; tool-approve checks the role and records it.
 - Without `token_key`, tokens use a temporary key and cannot be checked after a restart.
+- **Several processes.** An answer can arrive at a different worker than the one waiting (a webhook callback). Use `SQLitePendingStore("approvals.sqlite")` (`pending_store = "approvals.sqlite"` in `[approve]`) so every process on the machine sees it, and set `token_key` (`token_key_env`) so they all sign with the same key. For several machines, implement `PendingStore` on a shared database.
+- In an async app, waiting for a human holds no thread: many approvals can wait at once.
 - The terminal channel is for development and local agents.
 
 OWASP Top 10 for Agentic Applications: **ASI02** (tool misuse) and **ASI09** (human-agent trust exploitation: approvers see the real call, bound by digest).
+
+## Stability
+
+From 1.0.0 this package follows [Semantic Versioning](https://semver.org/). The public API is everything exported in `__all__`, plus the `[approve]` section, the request, answer and token formats, and the `PendingStore` protocol. Breaking changes come only in a new major version; something to be removed first warns (`DeprecationWarning`) for at least one minor release. Security fixes go to the latest minor release of the current major version (see [SECURITY.md](SECURITY.md)).
 
 ## License
 

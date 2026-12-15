@@ -55,6 +55,22 @@ class ApprovalRequest:
             "expires": self.expires,
         }
 
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> ApprovalRequest:
+        """The reverse of :meth:`to_json` (used by stores shared between processes)."""
+        principal = data.get("principal") or {}
+        return cls(
+            id=str(data["id"]),
+            tool=str(data["tool"]),
+            args=dict(data.get("args") or {}),
+            args_digest=str(data["args_digest"]),
+            principal_id=principal.get("id"),
+            principal_roles=tuple(principal.get("roles") or ()),
+            reason=str(data.get("reason", "")),
+            created=float(data["created"]),
+            expires=float(data["expires"]),
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class Answer:

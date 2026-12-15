@@ -13,6 +13,7 @@ from tool_approve.model import (
     sign_token,
     verify_token,
 )
+from tool_approve.store import MemoryPendingStore, PendingStore, SQLitePendingStore
 
 __all__ = [
     "Answer",
@@ -23,6 +24,9 @@ __all__ = [
     "Channel",
     "ConsoleChannel",
     "FunctionChannel",
+    "MemoryPendingStore",
+    "PendingStore",
+    "SQLitePendingStore",
     "TokenError",
     "WebhookChannel",
     "__version__",
